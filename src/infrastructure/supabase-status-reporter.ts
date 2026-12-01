@@ -49,6 +49,13 @@ export class SupabaseStatusReporter implements StatusReporter {
     return data?.auto_publish === true;
   }
 
+  async isMultiLocation(): Promise<boolean> {
+    const { data, error } = await this.supabase.from("publisher_status").select("multi_location").eq("id", 1).maybeSingle();
+    // Ante la duda, una sola ciudad: es lo que viene por defecto.
+    if (error) return false;
+    return data?.multi_location === true;
+  }
+
   async stop(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;

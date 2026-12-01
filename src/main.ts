@@ -69,13 +69,19 @@ const dryRun = process.env.FB_DRY_RUN === "true";
 const confirmBeforePost = process.env.FB_CONFIRM_BEFORE_POST !== "false";
 // Ciudades separadas por ";" (cada una lleva coma: "Lima, Peru;Arequipa, Peru").
 // FB_LOCATION (una sola) sigue sirviendo si FB_LOCATIONS no está.
-const locations = (process.env.FB_LOCATIONS ?? process.env.FB_LOCATION ?? "Lima, Peru")
+// La principal (FB_PRIMARY_LOCATION, Arequipa) va siempre primero: con el
+// interruptor "Varias ciudades" apagado es la única donde se publica.
+const primaryLocation = (process.env.FB_PRIMARY_LOCATION ?? "Arequipa, Peru").trim();
+const extraLocations = (process.env.FB_LOCATIONS ?? process.env.FB_LOCATION ?? "")
   .split(";")
   .map((l) => l.trim())
   .filter(Boolean);
+const cityKey = (l: string) => (l.split(",")[0] ?? l).trim().toLowerCase();
+const sameCity = (a: string, b: string) => cityKey(a) === cityKey(b);
+const locations = [primaryLocation, ...extraLocations.filter((l) => !sameCity(l, primaryLocation))];
 const locationGapMs = Number(process.env.FB_LOCATION_GAP_SECONDS ?? "30") * 1000;
 const pollIntervalMs = Number(process.env.POLL_INTERVAL_SECONDS ?? "30") * 1000;
-console.log(`Ciudades: ${locations.join(" · ")}`);
+console.log(`Ciudad principal: ${primaryLocation}. Con "Varias ciudades" encendido en el dashboard, también: ${locations.slice(1).join(" · ") || "(ninguna en FB_LOCATIONS)"}`);
 
 // headless: false siempre — un posteo automático e invisible es exactamente
 // el patrón que Meta banea. Esto está pensado para correr con la ventana

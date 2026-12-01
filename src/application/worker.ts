@@ -1,3 +1,4 @@
+import { listingFor } from "../domain/listing-variants.js";
 import type { JobQueue, MarketplaceDriver, StatusReporter } from "../domain/types.js";
 
 /**
@@ -12,8 +13,12 @@ export class PublishWorker {
     private readonly driver: MarketplaceDriver,
     private readonly pollIntervalMs: number,
     private readonly reporter?: StatusReporter,
-    /** Ciudades donde se publica cada laptop, en orden (FB_LOCATIONS). */
-    private readonly locations: string[] = ["Lima, Peru"],
+    /**
+     * Ciudades donde se puede publicar, la principal primero (Arequipa). Con
+     * el interruptor "Varias ciudades" apagado (por defecto) solo se usa la
+     * primera.
+     */
+    private readonly locations: string[] = ["Arequipa, Peru"],
     /** Pausa entre una ciudad y la siguiente del mismo ítem. */
     private readonly locationGapMs = 0,
   ) {}
@@ -47,19 +52,26 @@ export class PublishWorker {
       let currentLocation: string | null = null;
       try {
         job = await this.queue.refresh(job);
+        // "Varias ciudades" del dashboard, leído en cada laptop: apagado (por
+        // defecto) publica solo en la ciudad principal.
+        const multi = (await this.reporter?.isMultiLocation()) ?? false;
+        const targets = multi ? this.locations : this.locations.slice(0, 1);
         // Una publicación por ciudad. Las que ya salieron en un intento
         // anterior se saltan: un reintento nunca repite una ciudad.
-        const pending = this.locations.filter((l) => !job!.postedLocations.includes(l));
+        const pending = targets.filter((l) => !job!.postedLocations.includes(l));
         for (const [i, location] of pending.entries()) {
           if (i > 0 && this.locationGapMs > 0) await sleep(this.locationGapMs);
           currentLocation = location;
-          console.log(`  📍 ${location} (${i + 1}/${pending.length})`);
-          await this.driver.post(job, location);
+          // Cada ciudad extra lleva una versión un poco distinta del aviso:
+          // Facebook no deja publicar el mismo aviso repetido en varias.
+          const variant = this.locations.indexOf(location);
+          console.log(`  📍 ${location} (${i + 1}/${pending.length})${variant > 0 ? ` · variante ${variant}` : ""}`);
+          await this.driver.post(listingFor(job, location, variant), location);
           await this.queue.markLocationPosted(job.itemId, location);
         }
         currentLocation = null;
         await this.queue.markPosted(job.itemId);
-        console.log(`✅ ${job.itemId} publicado en ${this.locations.join(" · ")}.`);
+        console.log(`✅ ${job.itemId} publicado en ${targets.join(" · ")}.`);
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
         const message = currentLocation ? `[${currentLocation}] ${raw}` : raw;

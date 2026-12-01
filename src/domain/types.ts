@@ -46,6 +46,11 @@ export interface StatusReporter {
   set(state: PublisherState, job?: { itemId: string; title: string }): void;
   /** El interruptor "Auto-publicar" del dashboard. Si no se puede leer, false (pedir confirmación). */
   isAutoPublish(): Promise<boolean>;
+  /**
+   * El interruptor "Varias ciudades" del dashboard: con false se publica solo
+   * en la ciudad principal (Arequipa). Si no se puede leer, false.
+   */
+  isMultiLocation(): Promise<boolean>;
   stop(): Promise<void>;
 }
 
