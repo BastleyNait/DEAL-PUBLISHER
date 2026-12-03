@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import readline from "node:readline/promises";
-import { type BrowserContext, type Page, chromium } from "playwright";
+import { type BrowserContext, type Locator, type Page, chromium } from "playwright";
 import type { MarketplaceDriver, PublishJob, StatusReporter } from "../domain/types.js";
 import { type Decision, confirmInBrowser } from "./confirm-overlay.js";
 
@@ -190,15 +190,29 @@ export class FacebookMarketplaceDriver implements MarketplaceDriver {
   }
 
   private async fillByLabel(page: Page, labels: string[], value: string): Promise<void> {
-    for (const label of labels) {
-      const field = page.getByLabel(new RegExp(label, "i")).first();
-      if (await field.count()) {
-        await field.click();
-        await field.fill(value);
-        return;
-      }
+    const field = await this.formField(page, labels);
+    if (!field) throw new Error(`No encontré el campo "${labels[0]}" en el formulario de Marketplace.`);
+    await field.click();
+    await field.fill(value);
+  }
+
+  /**
+   * El campo del formulario con esa etiqueta. Solo elementos visibles, y
+   * primero la etiqueta exacta: Facebook tiene avisos ocultos en la página
+   * cuyo texto también dice "location" ("We noticed a new login from a device
+   * or location…"); con una búsqueda suelta se intentaba hacer clic en ese
+   * aviso invisible y el formulario fallaba justo antes de publicar.
+   */
+  private async formField(page: Page, labels: string[]): Promise<Locator | null> {
+    const patterns = [
+      ...labels.map((l) => new RegExp(`^\\s*${escapeRegExp(l)}\\s*$`, "i")),
+      ...labels.map((l) => new RegExp(escapeRegExp(l), "i")),
+    ];
+    for (const re of patterns) {
+      const field = page.getByLabel(re).filter({ visible: true }).first();
+      if (await field.count()) return field;
     }
-    throw new Error(`No encontré el campo "${labels[0]}" en el formulario de Marketplace.`);
+    return null;
   }
 
   /**
@@ -212,16 +226,9 @@ export class FacebookMarketplaceDriver implements MarketplaceDriver {
    * el próximo ajuste no necesita otra ronda de captura de pantalla.
    */
   private async selectFromMenu(page: Page, fieldLabels: string[], optionTexts: string[]): Promise<void> {
-    let opened = false;
-    for (const label of fieldLabels) {
-      const field = page.getByLabel(new RegExp(label, "i")).first();
-      if (await field.count()) {
-        await field.click();
-        opened = true;
-        break;
-      }
-    }
-    if (!opened) throw new Error(`No encontré el selector "${fieldLabels[0]}" en el formulario.`);
+    const menu = await this.formField(page, fieldLabels);
+    if (!menu) throw new Error(`No encontré el selector "${fieldLabels[0]}" en el formulario.`);
+    await menu.click();
     await page.waitForTimeout(300);
 
     // Primer intento real: no asumir ningún rol de accesibilidad puntual.
@@ -302,8 +309,8 @@ export class FacebookMarketplaceDriver implements MarketplaceDriver {
    * ciudad. Si no se puede poner la ciudad pedida, el ítem falla.
    */
   private async fillLocation(page: Page, location: string): Promise<void> {
-    const field = page.getByLabel(/location|ubicación/i).first();
-    if (!(await field.count())) throw new Error(`No encontré el campo de ubicación para poner ${location}.`);
+    const field = await this.formField(page, ["Location", "Ubicación"]);
+    if (!field) throw new Error(`No encontré el campo de ubicación para poner ${location}.`);
     const city = (location.split(",")[0] ?? location).trim();
     await field.click();
     await field.fill(city);
