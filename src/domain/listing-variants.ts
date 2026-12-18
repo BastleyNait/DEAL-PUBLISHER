@@ -79,7 +79,8 @@ export function descriptionVariant(description: string, variant: number, city: s
   const i = (variant - 1) % INTROS.length;
   const pick = <T>(list: T[]): T => list[(variant - 1) % list.length]!;
   let text = description
-    .replace(/^🟦/u, pick(HEADER_MARKS))
+    // m: la primera línea ahora es la de boleta y garantía; el encabezado 🟦 va después.
+    .replace(/^🟦/mu, pick(HEADER_MARKS))
     .replace(/🔹/gu, pick(SECTION_MARKS))
     .replace(/^•/gmu, pick(BULLETS))
     .replace(/🛒 Mira fotos y detalles en:/u, pick(LINK_LEADS));
@@ -87,7 +88,7 @@ export function descriptionVariant(description: string, variant: number, city: s
   return text;
 }
 
-/** La portada (el flyer) queda primera; el resto rota según la variante. */
+/** La portada (la primera foto, una foto real) queda primera; el resto rota según la variante. */
 export function photoOrder(urls: string[], variant: number): string[] {
   if (urls.length <= 2) return urls;
   const [cover, ...rest] = urls;
