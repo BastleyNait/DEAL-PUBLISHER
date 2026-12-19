@@ -6,7 +6,7 @@ import type { PublishJob } from "./types.js";
  * Facebook detecta como repetido el mismo aviso publicado en varias ciudades
  * y no lo deja salir. Cada ciudad recibe una versión con el título reordenado,
  * una línea de entrada con la ciudad, viñetas y cierre distintos, y las fotos
- * en otro orden (la portada siempre primero). Lo que se dice no cambia: mismas
+ * del medio en otro orden (la portada siempre primero y el flyer al final). Lo que se dice no cambia: mismas
  * specs, mismo precio, misma logística.
  *
  * `variant` es la posición de la ciudad en la lista: 0 (la ciudad principal,
@@ -78,20 +78,28 @@ const LINK_LEADS = ["🔗 Más fotos y detalles:", "🛒 Ficha completa con foto
 export function descriptionVariant(description: string, variant: number, city: string): string {
   const i = (variant - 1) % INTROS.length;
   const pick = <T>(list: T[]): T => list[(variant - 1) % list.length]!;
-  let text = description
+  const text = description
     // m: la primera línea ahora es la de boleta y garantía; el encabezado 🟦 va después.
     .replace(/^🟦/mu, pick(HEADER_MARKS))
     .replace(/🔹/gu, pick(SECTION_MARKS))
     .replace(/^•/gmu, pick(BULLETS))
     .replace(/🛒 Mira fotos y detalles en:/u, pick(LINK_LEADS));
-  text = `${INTROS[i]!(city)}\n\n${text}`;
-  return text;
+  // La línea de garantía y boleta (✅…) sigue siendo la primera; la de la ciudad va debajo.
+  const lead = /^✅[^\n]*\n+/u.exec(text);
+  const intro = INTROS[i]!(city);
+  return lead ? `${lead[0].trimEnd()}\n\n${intro}\n\n${text.slice(lead[0].length)}` : `${intro}\n\n${text}`;
 }
 
-/** La portada (la primera foto, una foto real) queda primera; el resto rota según la variante. */
+/**
+ * La portada (la primera foto, la real con la insignia del cargador) queda primera y el
+ * flyer de resumen (la última) queda último; las del medio (cargador,
+ * teclado, bordes, puertos) rotan según la variante.
+ */
 export function photoOrder(urls: string[], variant: number): string[] {
-  if (urls.length <= 2) return urls;
-  const [cover, ...rest] = urls;
-  const k = variant % rest.length;
-  return [cover!, ...rest.slice(k), ...rest.slice(0, k)];
+  if (urls.length <= 3) return urls;
+  const cover = urls[0]!;
+  const flyer = urls[urls.length - 1]!;
+  const middle = urls.slice(1, -1);
+  const k = variant % middle.length;
+  return [cover, ...middle.slice(k), ...middle.slice(0, k), flyer];
 }

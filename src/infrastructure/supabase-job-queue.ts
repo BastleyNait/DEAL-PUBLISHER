@@ -84,14 +84,31 @@ export class SupabaseJobQueue implements JobQueue {
       throw new Error(`No se pudo leer el producto actual de la tienda: ${detail}`);
     }
     const fresh = data?.data;
-    if (!fresh) return job; // publicación vieja sin producto en la tienda
+    if (!fresh) return { ...job, imageUrls: await this.flyerLast(job.imageUrls) }; // publicación vieja sin producto en la tienda
     return {
       ...job,
       title: fresh.title,
       description: fresh.description ?? job.description,
-      imageUrls: fresh.imageUrls ?? job.imageUrls,
+      imageUrls: await this.flyerLast(fresh.imageUrls ?? job.imageUrls),
       pricePen: fresh.pricePen ?? job.pricePen,
     };
+  }
+
+  /**
+   * Orden de las fotos en Facebook: primero la foto real de la que se recortó
+   * el flyer (flyers.source_url; es la que lleva la insignia del cargador),
+   * después las demás fotos reales y el flyer al final (en la tienda el flyer
+   * va primero). Si no se puede consultar, quedan como vienen.
+   */
+  private async flyerLast(urls: string[]): Promise<string[]> {
+    if (urls.length < 2) return urls;
+    const { data, error } = await this.supabase.from("flyers").select("cover_url, source_url").in("cover_url", urls);
+    if (error || !data?.length) return urls;
+    const rows = data as { cover_url: string; source_url: string | null }[];
+    const flyers = new Set(rows.map((r) => r.cover_url));
+    const source = rows.map((r) => r.source_url).find((u): u is string => !!u && urls.includes(u) && !flyers.has(u));
+    const real = urls.filter((u) => !flyers.has(u) && u !== source);
+    return [...(source ? [source] : []), ...real, ...urls.filter((u) => flyers.has(u))];
   }
 
   async markLocationPosted(itemId: string, location: string): Promise<void> {

@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import readline from "node:readline/promises";
 import { type BrowserContext, type Locator, type Page, chromium } from "playwright";
 import type { MarketplaceDriver, PublishJob, StatusReporter } from "../domain/types.js";
 import { type Decision, confirmInBrowser } from "./confirm-overlay.js";
+import { coverWithBadge } from "./cover-image.js";
 
 const CREATE_ITEM_URL = "https://www.facebook.com/marketplace/create/item";
 const RUNS_DIR = join(process.cwd(), "runs");
@@ -90,6 +91,7 @@ export class FacebookMarketplaceDriver implements MarketplaceDriver {
 
       step("bajando fotos…");
       const photoPaths = await this.downloadPhotos(job.imageUrls, job.itemId);
+      await this.badgeCover(photoPaths);
       step(`${photoPaths.length}/${job.imageUrls.length} fotos bajadas, llenando el formulario…`);
       await this.fillForm(page, job, photoPaths, step, location);
 
@@ -187,6 +189,9 @@ export class FacebookMarketplaceDriver implements MarketplaceDriver {
 
     step("campo Ubicación…");
     await this.fillLocation(page, location);
+
+    step("apagando la promoción pagada…");
+    await this.turnOffPromotion(page);
   }
 
   private async fillByLabel(page: Page, labels: string[], value: string): Promise<void> {
@@ -228,8 +233,29 @@ export class FacebookMarketplaceDriver implements MarketplaceDriver {
   private async selectFromMenu(page: Page, fieldLabels: string[], optionTexts: string[]): Promise<void> {
     const menu = await this.formField(page, fieldLabels);
     if (!menu) throw new Error(`No encontré el selector "${fieldLabels[0]}" en el formulario.`);
+    // A veces el primer clic no abre el menú (Facebook todavía está procesando
+    // las fotos). Sin categoría o condición el botón "Siguiente" queda
+    // desactivado y el aviso fallaba recién al final. Se reintenta abrirlo.
+    let lastError: unknown;
+    for (let open = 0; open < 3; open++) {
+      try {
+        await this.pickFromOpenMenu(page, menu, fieldLabels, optionTexts);
+        return;
+      } catch (err) {
+        lastError = err;
+        await page.keyboard.press("Escape").catch(() => {});
+        await page.waitForTimeout(800);
+      }
+    }
+    throw lastError;
+  }
+
+  private async pickFromOpenMenu(page: Page, menu: Locator, fieldLabels: string[], optionTexts: string[]): Promise<void> {
+    await menu.scrollIntoViewIfNeeded().catch(() => {});
     await menu.click();
-    await page.waitForTimeout(300);
+    // Esperar a que se vea alguna de las opciones buscadas antes de recorrer.
+    const anyWanted = page.getByText(new RegExp(optionTexts.join("|"), "i")).filter({ visible: true }).first();
+    await anyWanted.waitFor({ timeout: 2500 }).catch(() => {});
 
     // Primer intento real: no asumir ningún rol de accesibilidad puntual.
     // "role=option" resultó ser el rol equivocado para este menú de Facebook
@@ -252,6 +278,7 @@ export class FacebookMarketplaceDriver implements MarketplaceDriver {
           if (new RegExp(wanted, "i").test(text)) {
             await candidates.nth(i).scrollIntoViewIfNeeded().catch(() => {});
             await candidates.nth(i).click();
+            await this.expectChosen(page, menu, fieldLabels, optionTexts);
             return;
           }
         }
@@ -270,6 +297,7 @@ export class FacebookMarketplaceDriver implements MarketplaceDriver {
       if (await byText.count()) {
         await byText.scrollIntoViewIfNeeded().catch(() => {});
         await byText.click();
+        await this.expectChosen(page, menu, fieldLabels, optionTexts);
         return;
       }
     }
@@ -278,6 +306,33 @@ export class FacebookMarketplaceDriver implements MarketplaceDriver {
       `Se abrió "${fieldLabels[0]}" pero ninguna opción coincidió con ${optionTexts.join(" / ")}. ` +
         `Se vieron ${seen.size}: ${[...seen].slice(0, 40).join(" | ")}`,
     );
+  }
+
+  /** Comprueba que el selector quedó con una de las opciones (si no, se reintenta). */
+  private async expectChosen(page: Page, menu: Locator, fieldLabels: string[], optionTexts: string[]): Promise<void> {
+    await page.waitForTimeout(400);
+    const shown = (await menu.innerText().catch(() => "")).trim();
+    if (!new RegExp(optionTexts.join("|"), "i").test(shown)) {
+      throw new Error(`"${fieldLabels[0]}" quedó en "${shown}" en vez de ${optionTexts[0]}.`);
+    }
+  }
+
+  /**
+   * "Promocionar el aviso después de publicar" viene encendido: agrega un
+   * paso para pagar un anuncio. Se apaga siempre; si no está, no pasa nada.
+   */
+  private async turnOffPromotion(page: Page): Promise<void> {
+    const toggle = page
+      .getByRole("switch", { name: /promote listing|promocionar|promociona/i })
+      .or(page.getByRole("checkbox", { name: /promote listing|promocionar|promociona/i }))
+      .filter({ visible: true })
+      .first();
+    if (!(await toggle.count())) return;
+    const on = (await toggle.getAttribute("aria-checked")) === "true" || (await toggle.isChecked().catch(() => false));
+    if (on) {
+      await toggle.click();
+      await page.waitForTimeout(300);
+    }
   }
 
   /**
@@ -292,7 +347,7 @@ export class FacebookMarketplaceDriver implements MarketplaceDriver {
     const fileInput = page.locator('input[type="file"]').first();
     await fileInput.setInputFiles(photoPaths);
 
-    const thumbnails = page.locator('div[aria-label="Thumbnail"], img[src^="blob:"]');
+    const thumbnails = page.locator('[aria-label^="Remove photo"], [aria-label^="Quitar foto"], div[aria-label="Thumbnail"], img[src^="blob:"]');
     for (let waited = 0; waited < 10_000; waited += 300) {
       if ((await thumbnails.count()) > 0) return;
       await page.waitForTimeout(300);
@@ -329,15 +384,24 @@ export class FacebookMarketplaceDriver implements MarketplaceDriver {
     }
   }
 
+  /**
+   * Solo botones visibles (las flechas del carrusel de la vista previa
+   * también se llaman "Next"). Si el botón está pero desactivado, es que
+   * Facebook considera incompleto el formulario: se espera un poco y, si
+   * sigue así, el error lo dice en vez de "no encontré el botón".
+   */
   private async clickAny(page: Page, texts: string[]): Promise<void> {
-    for (const text of texts) {
-      const button = page.getByRole("button", { name: new RegExp(`^${text}$`, "i") }).first();
-      if (await button.count()) {
+    const name = new RegExp(`^(${texts.map(escapeRegExp).join("|")})$`, "i");
+    const button = page.getByRole("button", { name }).filter({ visible: true }).last();
+    if (!(await button.count())) throw new Error(`No encontré ningún botón "${texts.join(" / ")}".`);
+    for (let waited = 0; waited < 8000; waited += 400) {
+      if ((await button.getAttribute("aria-disabled")) !== "true" && (await button.isEnabled())) {
         await button.click();
         return;
       }
+      await page.waitForTimeout(400);
     }
-    throw new Error(`No encontré ningún botón "${texts.join(" / ")}".`);
+    throw new Error(`El botón "${texts[0]}" sigue desactivado: Facebook ve el formulario incompleto (revisá Categoría, Condición y Ubicación en la captura).`);
   }
 
   private async screenshot(page: Page, itemId: string, tag: string): Promise<string> {
@@ -349,6 +413,23 @@ export class FacebookMarketplaceDriver implements MarketplaceDriver {
   }
 
   /** Las fotos ya están en R2 (públicas); se bajan a un temporal porque setInputFiles quiere paths locales. */
+  /**
+   * La primera foto (la real) lleva la insignia "Incluye cargador nuevo"
+   * arriba a la derecha y nada más. Si algo falla, se publica la foto tal cual.
+   */
+  private async badgeCover(paths: string[]): Promise<void> {
+    const first = paths[0];
+    if (!first) return;
+    try {
+      const cover = await coverWithBadge(readFileSync(first));
+      const out = first.replace(/\.\w+$/, "-portada.jpg");
+      writeFileSync(out, cover);
+      paths[0] = out;
+    } catch (err) {
+      console.error("No se pudo poner la insignia en la portada; va la foto sola:", err);
+    }
+  }
+
   private async downloadPhotos(urls: string[], itemId: string): Promise<string[]> {
     const dir = join(tmpdir(), `deal-publisher-${itemId.replace(/[^a-zA-Z0-9]/g, "")}`);
     mkdirSync(dir, { recursive: true });
